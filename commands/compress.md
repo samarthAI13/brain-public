@@ -65,6 +65,54 @@ Reduced Z by N% — dashboard link
 
 If none qualify, or `review.framework` is unset, skip this step silently.
 
+### Step 3.5: Detect and log recurring ask patterns (universal memory)
+
+Scan the session for implicit behavioral preferences the user expressed — not corrections (those go to Step 4), but **consistent asks, nudges, or task framings** that reveal how they want Claude to work. Four categories:
+
+| Category | What to look for |
+|---|---|
+| `code_style` | naming conventions, language/library choices, formatting, structure preferences |
+| `output_format` | response length, tables vs prose, always/never include X, diff vs full file |
+| `tool_workflow` | which CLIs to prefer, order of operations, "always test before PR" |
+| `communication` | skip preamble, don't ask clarifying questions, verbosity, tone |
+
+**Detection rules:**
+- Pattern must be actionable and generalizable. "make this cleaner" is not; "prefer functional over imperative style" is.
+- Only log if the pattern is **not already in `$BRAIN/lessons/preferences.md`**. Read the file before logging.
+- If a similar pattern already exists in `raw/patterns/asks.jsonl` (same category + close meaning), reuse its `key`; don't create a duplicate entry.
+- A single session instance is enough to log — promotion requires 4+ total occurrences across sessions.
+
+**Write to `raw/patterns/asks.jsonl`:**
+
+```bash
+mkdir -p $BRAIN/raw/patterns
+touch $BRAIN/raw/patterns/asks.jsonl
+```
+
+For each detected pattern, append one JSONL line:
+```json
+{"date": "YYYY-MM-DD", "session": "<topic-slug>", "project": "<primary-slug or null>", "category": "<code_style|output_format|tool_workflow|communication>", "key": "<3-5_word_snake_case_phrase>", "summary": "<one sentence, actionable rule form>", "promoted": false}
+```
+
+Example:
+```json
+{"date": "2026-06-12", "session": "auth-refactor", "project": "auth-rewrite", "category": "output_format", "key": "show_diff_not_full_file", "summary": "Always show git diff output rather than rewriting full file contents.", "promoted": false}
+```
+
+**Threshold check — auto-promote at ≥ 4 occurrences:**
+
+After appending, load the full file and group by `key`. For each key where total count ≥ 4 AND at least one entry has `"promoted": false`:
+
+Propose via AskUserQuestion (multi-select):
+- Question: `These preferences appeared 4+ times across your sessions. Promote to lessons/preferences.md?`
+- Options: one per candidate, formatted as `[<category>] <summary> (seen N times)`. Plus `None — skip`.
+
+On approval for each entry:
+1. Append to `$BRAIN/lessons/preferences.md`: `- <summary> <!-- inferred: <key>, N sessions, promoted YYYY-MM-DD -->`
+2. Rewrite `asks.jsonl`: read full file, set `"promoted": true` on all matching key entries, write back.
+
+If no patterns detected this session, skip silently.
+
 ### Step 4: Propose lessons (flagged, not auto-saved)
 
 Scan for points where the user corrected you. Do NOT auto-save lessons.
@@ -246,6 +294,60 @@ Re-prompt via AskUserQuestion (multi-select) listing each `<KEY>` with its one-l
 
 After commenting, append to the session log's `## Tickets touched` section: `(commented YYYY-MM-DD HH:MM)` next to each ticket that was successfully updated.
 
+### Step 8.7: Write daily activity entry to raw/daily
+
+This step feeds the abctx daemon and `/brain:morning` with a machine-readable record of what changed. Run after Step 8 (project state update) and before Step 8.5 (JIRA comments).
+
+**Redaction pass (mandatory before writing):**
+
+Load `~/.config/ai-memory/security.json` (fall back to `$BRAIN/security.template.json` if missing). Before constructing the entry:
+
+1. Apply all `pii_patterns` to: the `outcome` sentence, the `git diff --stat` summary, and each filename in "Files touched". Any `action: block` match aborts the entire Step 8.7 write — output `[SECURITY] daily entry blocked: <message>` and continue to Step 8.5.
+2. Enforce `field_rules.terminal_state_blob` on any raw terminal content (max 2048 bytes, redact PII).
+3. Enforce `field_rules.outcome` (max 500 bytes).
+4. If a redaction was applied, append a one-line audit entry after the main entry block: `<!-- REDACTED: <pattern_name> applied at <HH:MM> -->`
+
+**Detect git diff:**
+
+```bash
+git -C "$(pwd)" diff --stat HEAD 2>/dev/null | tail -1
+```
+
+Also capture the list of modified files (for context):
+
+```bash
+git -C "$(pwd)" diff --name-only HEAD 2>/dev/null | head -10
+```
+
+If git is unavailable or returns nothing, use the `## Files modified` section from the session log as the source instead.
+
+**Target file:** `$BRAIN/raw/daily/YYYY-MM-DD.md` (today's date). Create if missing with a minimal header:
+
+```markdown
+# Daily log — YYYY-MM-DD
+```
+
+**Append** the following entry (never overwrite):
+
+```markdown
+## <HH:MM> — <project_slug> — <topic-slug>
+
+**Branch:** <current branch or "unknown">
+**Tickets:** <KEY1>, <KEY2>  (omit if empty)
+**Diff:** <git diff --stat summary line, e.g. "3 files changed, 47 insertions(+), 12 deletions(-)">
+**Files touched:**
+- `<file1>` — <one-word change type: added|modified|deleted>
+- `<file2>`
+**Outcome:** <one sentence from session log "Outcome" field>
+**Session:** `wiki/projects/<slug>/sessions/<file>.md`
+```
+
+Keep each entry under 20 lines. If `## Files modified` from the session log has more than 10 files, truncate to 10 with `(+N more)`.
+
+Skip this step silently if:
+- No project was tagged for this session (no session log written)
+- `raw/daily/` directory doesn't exist (fresh brain — create it)
+
 ### Step 9: Confirm
 
 ```
@@ -253,12 +355,14 @@ SAVED.
 
 Session log:  wiki/projects/<primary>/sessions/YYYY-MM-DD-HHMM-<slug>.md
               (or "skipped — no project tagged")
+Daily log:    raw/daily/YYYY-MM-DD.md  (entry appended)
 Tickets touched: <count from tickets: array>
 Comments pushed: <count>   (only if Step 8.5 ran)
 Review entries appended: <count> (to wiki/reviews/<review.current_period>.md)
                         (or "skipped — review file not initialized; run /brain:log-review first")
 Project state updated: <list of project files touched, or "none">
 Potential lessons flagged: <count>  — run /brain:preserve to save any
+Ask patterns logged: <N> new this session. <X> promoted to lessons/preferences.md.
 
 Next: /compact to compress the conversation context.
 ```
@@ -267,3 +371,4 @@ Next: /compact to compress the conversation context.
 
 - Never run `/compact` yourself. Suggest it; let the user decide.
 - The "external artifact required" filter for review entries is non-negotiable. Without it the review file fills with noise and stops being useful.
+- Step 8.7 (daily log) is intentionally lightweight — it's a machine-readable append, not a summary. The abctx daemon reads `raw/daily/` to build `state.json` for CLI injection.

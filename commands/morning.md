@@ -35,7 +35,7 @@ If "Yes," invoke those flows in sequence and wait for completion before continui
 
 - All `$BRAIN/lessons/*.md` (for prioritization context — gotchas, preferences)
 - Each active project's `wiki/projects/<slug>/_state.md`
-- Most recent `$BRAIN/raw/daily/YYYY-MM-DD.md` (yesterday's notes if present)
+- **`raw/daily/` entries (last 2 days):** read `$BRAIN/raw/daily/<today>.md` and `$BRAIN/raw/daily/<yesterday>.md` if they exist. These are written by `/brain:compress` Step 8.7 and contain structured session activity entries (branch, tickets, diff stats, outcome). Extract per-entry: `project`, `branch`, `tickets`, `outcome`. This gives a ground-truth view of what actually happened in coding sessions — more reliable than inferring from JIRA/PR state alone.
 - Recent `$BRAIN/raw/jira/*.md` (mtime within 48h) — extract per-ticket: status, blockers, assignee changes, recent comments
 - Recent `$BRAIN/raw/prs/*.md` (mtime within 48h) — extract per-PR: review status, requested reviewers, recent comments, mergeable state
 - Today's meetings in `$BRAIN/raw/meetings/<today>-*.md` if any
@@ -49,7 +49,7 @@ Apply prioritization rules — in order, capped at 5 items total:
 1. **Blocking others** — PRs review-requested of you for >24h; comments waiting for your response; questions in tickets assigned to you
 2. **Today-dated deadlines** — anything with `today's date` in `due` / `fix_version` / explicit deadline mentions
 3. **Oncall items** — if on active rotation (check `wiki/topics/oncall.md` or yesterday's `raw/daily/`)
-4. **In-flight project work** — top "Next moves" item from each active project's `_state.md`
+4. **In-flight project work** — top "Next moves" item from each active project's `_state.md`. If `raw/daily/` has an entry for a project from yesterday or today, surface that project first (recency signal — you were just working on it).
 5. **Waiting-on-others follow-ups** — anything stuck on someone else >3 days
 
 If fewer than 5 items qualify, that's fine — don't manufacture priorities. If more than 5, note: `(N more queued — see project _state files)`.
@@ -96,8 +96,9 @@ For each active project:
 
 - **Refresh "Recent PRs / tickets":** scan `$BRAIN/raw/jira/*.md` and `$BRAIN/raw/prs/*.md` from the last 7 days where `<slug>` appears in the file's `projects:` list. Replace this section with the latest entries (max 10).
 - **Refresh "Recent meetings":** scan `$BRAIN/raw/meetings/*.md` from last 7 days where `<slug>` appears in `projects:`. Replace section with latest entries.
+- **Refresh "In flight now" from raw/daily (new):** scan the `raw/daily/` entries read in Step 3. For each entry whose `project` matches `<slug>`, take the most recent `outcome` line and prepend it to "In flight now" as a new bullet if it isn't already there (idempotent check: skip if the same outcome text is present). Cap "In flight now" at 5 bullets — drop the oldest if adding would exceed this. This ensures the section reflects actual session progress, not just hand-curated state.
 - **Update `Last updated: YYYY-MM-DD`** to today.
-- **Preserve "In flight now", "Blockers", "Next moves" as-is** unless new raw evidence clearly changes them. If it does, update via targeted Edit and mention the change in the output (Step 8).
+- **Preserve "Blockers", "Next moves" as-is** unless new raw evidence clearly changes them. If it does, update via targeted Edit and mention the change in the output (Step 8).
 
 Use targeted Edits, not whole-file rewrites — preserves the user's hand-curated parts.
 

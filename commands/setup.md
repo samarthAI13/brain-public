@@ -125,7 +125,26 @@ On confirm:
 
 2. Ensure `.gitignore` covers personal data. If `$BRAIN/.gitignore` doesn't already include `brain.config.yaml`, append a block. Don't duplicate existing entries.
 
-3. Run install.sh to wire the commands into Claude Code:
+3. **Generate personal security config:**
+   ```bash
+   mkdir -p ~/.config/ai-memory
+   ```
+   If `~/.config/ai-memory/security.json` does not already exist, copy the template:
+   ```bash
+   cp $BRAIN/security.template.json ~/.config/ai-memory/security.json
+   ```
+   If it already exists (re-run), leave it untouched — the user may have customized it. Print `security.json: ✓ (already exists — not overwritten)`.
+
+   After writing (or confirming existing), print the active global instructions so the user knows what's in effect:
+   ```
+   Security rules active (from ~/.config/ai-memory/security.json):
+     PII patterns: <N> (email, JWT, API keys, ...)
+     Blocked content: customer email bodies, credentials, Restricted data
+     Internal @abnormalsecurity.com emails: allowed
+     Semantic redaction: enabled (haiku)
+   ```
+
+4. Run install.sh to wire the commands into Claude Code:
    ```bash
    bash $BRAIN/install.sh
    ```
@@ -137,7 +156,8 @@ Verify each integration is reachable in this session:
 
 - **GitHub:** already validated in Step 3. Print `GitHub: ✓`.
 - **Atlassian MCP:** if Step 4 succeeded, run a tiny sanity query (e.g., `searchJiraIssuesUsingJql` with `assignee = <accountId> AND statusCategory != Done` limit 1). Print `Atlassian: ✓ (sample query returned <N> ticket(s))`. On error, print `Atlassian: ⚠ <error>` but don't block setup completion.
-- **Brain commands:** confirm `~/.claude/commands/brain` is a symlink. Print `Commands: ✓ — 12 commands available as /brain:*`.
+- **Brain commands:** confirm `~/.claude/commands/brain` is a symlink. Count available commands. Print `Commands: ✓ — <N> commands available as /brain:*`.
+- **Security config:** confirm `~/.config/ai-memory/security.json` exists and is valid JSON. Print `Security: ✓ (<N> PII patterns, semantic redaction <enabled/disabled>)`. On missing or invalid JSON, print `Security: ⚠ security.json missing or malformed — writes to raw/ will fall back to template`.
 
 ### Step 9: Final output
 
@@ -145,12 +165,15 @@ Verify each integration is reachable in this session:
 Setup complete.
 
 What's wired:
-  brain.config.yaml          — written
-  .gitignore                 — covers personal data
-  ~/.claude/commands/brain   — symlink in place
+  brain.config.yaml                    — written
+  .gitignore                           — covers personal data
+  ~/.claude/commands/brain             — symlink in place
+  ~/.config/ai-memory/security.json    — PII redaction config
+  ~/.local/bin/aic                     — CLI wrapper (use instead of claude)
 
 Try next:
   /brain:resume               — load full context for the first time
+  aic "what are we working on" — first session with auto context injection
 ```
 
 ## Notes

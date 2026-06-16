@@ -1,0 +1,120 @@
+{
+  "_comment": "Brain security config — copy to ~/.config/ai-memory/security.json via /brain:setup. Never commit your personal copy.",
+  "schema_version": "1",
+
+  "pii_patterns": [
+    {
+      "name": "email_address",
+      "regex": "[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}",
+      "action": "redact",
+      "replacement": "[EMAIL]"
+    },
+    {
+      "name": "jwt_token",
+      "regex": "eyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+",
+      "action": "redact",
+      "replacement": "[JWT]"
+    },
+    {
+      "name": "api_key",
+      "regex": "(sk|ak|api|token|secret|key)[_\\-][A-Za-z0-9]{20,}",
+      "action": "redact",
+      "replacement": "[API_KEY]",
+      "case_insensitive": true
+    },
+    {
+      "name": "aws_access_key",
+      "regex": "AKIA[0-9A-Z]{16}",
+      "action": "redact",
+      "replacement": "[AWS_KEY]"
+    },
+    {
+      "name": "aws_secret_key",
+      "regex": "[A-Za-z0-9/+]{40}",
+      "action": "redact",
+      "replacement": "[AWS_SECRET]",
+      "context_required": ["aws", "secret", "AWS_SECRET"]
+    },
+    {
+      "name": "private_key_block",
+      "regex": "-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
+      "action": "block",
+      "message": "Private key material detected — entire entry blocked from storage"
+    },
+    {
+      "name": "password_in_cli",
+      "regex": "(password|passwd|pwd)[=:\\s][^\\s]{6,}",
+      "action": "redact",
+      "replacement": "[PASSWORD]",
+      "case_insensitive": true
+    },
+    {
+      "name": "credit_card",
+      "regex": "\\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\\b",
+      "action": "redact",
+      "replacement": "[CARD]"
+    },
+    {
+      "name": "ip_address_private",
+      "regex": "\\b(10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.)[0-9]{1,3}\\.[0-9]{1,3}\\b",
+      "action": "redact",
+      "replacement": "[INTERNAL_IP]"
+    }
+  ],
+
+  "blocked_content_types": [
+    "Customer email message bodies",
+    "Customer PII (names, addresses, phone numbers) in terminal output",
+    "Database connection strings with credentials",
+    "Service account credentials or OAuth tokens",
+    "Any data classified Restricted or Confidential per company policy"
+  ],
+
+  "field_rules": {
+    "terminal_state_blob": {
+      "max_bytes": 2048,
+      "apply_pii_patterns": true,
+      "allow_email_domains": ["abnormalsecurity.com"],
+      "note": "Internal @abnormalsecurity.com emails are allowed (team context). External emails are redacted."
+    },
+    "outcome": {
+      "max_bytes": 500,
+      "apply_pii_patterns": true
+    },
+    "summary": {
+      "max_bytes": 300,
+      "apply_pii_patterns": true
+    },
+    "active_blocker": {
+      "max_bytes": 200,
+      "apply_pii_patterns": false,
+      "note": "Blocker descriptions are low-risk structural text — skip PII scan for speed."
+    }
+  },
+
+  "global_instructions": [
+    "Never store customer email content, message subjects, or body text in any brain file.",
+    "Never store authentication tokens, API keys, or secrets — redact before writing.",
+    "Internal @abnormalsecurity.com email addresses may appear in context (team attribution) but external customer email addresses must be redacted.",
+    "Terminal output containing stack traces is fine; terminal output containing customer data is not.",
+    "When in doubt about whether content is Customer Data per the data classification policy, omit it and use a structural description instead (e.g. 'processed N messages' not the message content).",
+    "Data classification reference: Internal = ok to store, Confidential/Restricted = never store."
+  ],
+
+  "semantic_redaction": {
+    "enabled": true,
+    "model": "claude-haiku-4-5-20251001",
+    "trigger": "when_regex_uncertain",
+    "prompt": "Does this text contain customer PII, authentication credentials, or content classified above Internal per Abnormal's data policy? Answer YES or NO only. Text: {{text}}",
+    "on_yes": "redact_entire_field",
+    "note": "Only invoked when regex patterns match ambiguous content. Adds ~1s latency per flagged field."
+  },
+
+  "on_violation": {
+    "action": "redact_and_warn",
+    "warn_message": "[REDACTED by security.json — pattern: {{pattern_name}}]",
+    "block_message": "[BLOCKED — {{message}}]",
+    "log_to": "raw/daily/YYYY-MM-DD.md",
+    "log_entry": "SECURITY: redaction applied ({{pattern_name}}) in {{command}} at {{timestamp}}"
+  }
+}

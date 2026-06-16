@@ -88,9 +88,39 @@ What project should this be tracked under?
   e) Don't tag — capture as untagged inbox item
 ```
 
-- If a-c: `project_slug = <chosen>`. Continue to Step 4.
+- If a-c: `project_slug = <chosen>`. Run **Step 3b** below, then continue to Step 4.
 - If d: walk **Step 3a** below, then return to Step 4 with the new slug.
 - If e: `project_slug = null`. Continue to Step 6.
+
+### Step 3b: Wire current branch to existing project
+
+Detect the current git branch:
+```bash
+BRANCH=$(git -C "$(pwd)" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+```
+
+Skip this step silently if: branch is empty, `HEAD`, `main`, or `master`.
+
+Read `$BRAIN/wiki/projects/<project_slug>/matcher.yml`. Check if any existing pattern in `git.branch_patterns` already matches the current branch (regex test). If yes, skip silently — already wired.
+
+If no existing pattern matches, ask via AskUserQuestion (single-select):
+
+- Question: `Add branch "${BRANCH}" to ${project_slug}'s auto-match patterns?`
+- Options:
+  - `Yes — add pattern` (recommended)
+  - `No — skip`
+
+On Yes: derive the pattern using the same logic as Step 3a (make the suffix a wildcard). Append to `git.branch_patterns` in the matcher.yml via Edit. If the `git:` block doesn't exist yet, add it:
+
+```yaml
+git:
+  branch_patterns:
+    - "^<derived-pattern>"
+```
+
+Confirm with a single line: `Wired: branch pattern added to ${project_slug}/matcher.yml`
+
+This means the next time the dev runs `aic` or `/brain:resume` on this branch, context loads automatically.
 
 ### Step 3a: Create new project (inline)
 
@@ -169,11 +199,31 @@ After the epic decision (whichever path), do all of the following in one atomic 
    Leave the italic placeholders inside `## In flight now`, `## Blockers`, etc. — those will be replaced over time by Step 7, `/brain:morning`, and `/brain:compress`.
 
 5. **Create `wiki/projects/<slug>/matcher.yml`:**
+
+   First, detect the current git branch:
+   ```bash
+   BRANCH=$(git -C "$(pwd)" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+   ```
+
+   If a branch is detected (non-empty, not `HEAD`, not `main`, not `master`), derive a safe regex pattern from it. Strategy: escape the branch name and make the suffix a wildcard so future branches on the same workstream auto-match too.
+
+   Example: branch `samarthc/pr/redis-sessions` → pattern `^samarthc/pr/redis.*`
+   Logic: take everything up to the last `-`-separated token and append `.*`.
+   If the branch has no `/pr/` segment (i.e. not a PR branch), use the full branch name as a literal prefix: `^<branch-name>`.
+
+   Write the file:
    ```yaml
    jira:
      epics:
-       - <epic_key>      # omit this entry entirely if epic_key is null
+       - <epic_key>      # omit this line entirely if epic_key is null
+
+   git:
+     branch_patterns:
+       - "^<derived-pattern>"   # auto-detected from current branch
+                                # add more patterns as you open related branches
    ```
+
+   If no branch was detected, omit the `git:` block entirely — the template already has it as a placeholder.
 
 6. **Append to `wiki/projects/index.md`:**
    ```

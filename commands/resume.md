@@ -1,5 +1,5 @@
 ---
-description: Load brain context at start of session — CLAUDE.md + lessons + recent sessions + optional topic search
+description: Load brain context at start of session — CLAUDE.md + lessons + recent sessions + optional topic search. Auto-detects current git branch and loads matching project context.
 model: opus
 allowed-tools: Read, Glob, Bash
 ---
@@ -7,12 +7,28 @@ allowed-tools: Read, Glob, Bash
 # /brain:resume — Load context
 
 **Usage:**
-- `/brain:resume` — CLAUDE.md + all lessons + last 3 session summaries + current `now.md`
+- `/brain:resume` — CLAUDE.md + all lessons + last 3 session summaries + current `now.md` + auto-detected branch project
 - `/brain:resume 7` — same but last 7 sessions
 - `/brain:resume <slug>` — also load that project's `_state.md` + `gotchas.md` + topic search for the slug
 - `/brain:resume 5 migration` — last 5 sessions + search for "migration"
 
 ## Instructions for Claude
+
+### Step 0: Auto-detect git branch and map to project
+
+Before parsing arguments, detect the current git branch:
+
+```bash
+git -C "$(pwd)" rev-parse --abbrev-ref HEAD 2>/dev/null || echo ""
+```
+
+If a branch is returned (non-empty, not `HEAD`), scan every `$BRAIN/wiki/projects/*/matcher.yml` for a `git.branch_patterns` list. For each pattern, test against the detected branch name. The first project whose any pattern matches is the **branch-matched project**.
+
+- If a branch-matched project is found AND `$ARGUMENTS` did not already specify a project slug, treat the matched slug as if the user passed it as `topic` (triggers Step 3.7 below — loads `_state.md` + `gotchas.md`).
+- Append to the output briefing: `BRANCH: <branch-name> → <slug> (auto-matched)` or `BRANCH: <branch-name> → no project match` if nothing matched.
+- If `$ARGUMENTS` explicitly names a different slug, respect the explicit argument and note the branch mismatch: `BRANCH: <branch-name> (matched <auto-slug>, overridden by argument)`.
+
+This step is silent on error — if git is unavailable or the cwd is not a repo, skip without failing.
 
 ### Step 1: Parse arguments
 
@@ -58,6 +74,8 @@ Use the system date for `<today>`. Iterate over the active project list discover
 ══════════════════════════════════════════════
  BRAIN LOADED — <today>
 ══════════════════════════════════════════════
+
+BRANCH: <branch-name> → <matched-slug> (auto-matched)  |  or "no project match"
 
 NOW: <one-line state from now.md, or "now.md is STALE — run /brain:morning">
 

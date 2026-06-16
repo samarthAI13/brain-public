@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""
+brain-sessions — Claude Code-style TUI for managing Claude Code CLI sessions
+
+  ↑/↓  j/k   navigate          Space      mark for deletion
+  d / Del     delete marked     /          search (or just type)
+  Esc         clear search      q          quit
+"""
+
+import curses
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+SESSIONS_DIR = Path.home() / ".claude" / "projects"
+
+# colour pair IDs
+C_HEADER    = 1   # teal header bar
+C_SEARCHBAR = 2   # search bar
+C_CURSOR    = 3   # highlighted row (current)
+C_MARKED    = 4   # marked for deletion
+C_META      = 5   # dim right-side metadata
+C_FOOTER    = 6   # bottom shortcuts bar
+C_CONFIRM   = 7   # red confirm overlay
+C_SEP       = 8   # separator / scrollbar
+C_CURSOR_MK = 9   # cursor + marked
+
+
+# ── data ──────────────────────────────────────────────────────────────────────
+
+def session_meta(path: Path) -> tuple[str, str]:
+    """Return (ai_title, git_branch) from a session JSONL file."""
+    ai_title   = ""
+    git_branch = ""
+    first_user = ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                t = obj.get("type", "")
+
+                # preferred: Claude-generated title
+                if t == "ai-title" and obj.get("aiTitle"):
+                    ai_title = _clean(obj["aiTitle"])
+
+                # branch from any record that carries it
+                if not git_branch and obj.get("gitBranch"):
+                    git_branch = obj["gitBranch"]
+
+                # fallback: first user message text
+                if not first_user and t == "user":
+                    msg     = obj.get("message") or {}
+                    content = msg.get("content", "")
+                    if isinstance(content, list):
+                        for blk in content:
+                            if isinstance(blk, dict) and blk.get("type") == "text":
+                                text = blk.get("text", "").strip()
+                                if text:
+                                    first_user = _clean(text)
+                                    break
+                    elif isinstance(content, str) and content.strip():
+                        first_user = _clean(content.strip())
+
+                # stop once we have both
+                if ai_title and git_branch:
+                    break
+    except (OSError, PermissionError):
+        pass
+    name = ai_title or first_user or "(unnamed)"
+    return name, git_branch
+
+
+def _clean(s: str) -> str:
+    return s.replace("\n", " ").replace("\r", "").strip()
+
+
+def _age(mtime: datetime) -> str:
+    delta = datetime.now(tz=timezone.utc).astimezone() - mtime
+    s = int(delta.total_seconds())
+    if s < 60:       return f"{s}s ago"
+    if s < 3600:     return f"{s // 60}m ago"
+    if s < 86400:    return f"{s // 3600}h ago"
+    if s < 86400*30: return f"{s // 86400}d ago"
+    return mtime.strftime("%b %d")
+
+
+def _short_dir(encoded: str) -> str:
+    raw = encoded.replace("-", "/")
+    home = str(Path.home())
+    if raw.startswith(home):
+        raw = "~" + raw[len(home):]
+    parts = raw.rstrip("/").split("/")
+    return "/".join(["…"] + parts[-2:]) if len(parts) > 3 else raw
+
+
+def load_sessions():
+    if not SESSIONS_DIR.exists():
+        return []
+    out = []
+    for p in sorted(SESSIONS_DIR.rglob("*.jsonl"),
+                    key=lambda x: x.stat().st_mtime if x.exists() else 0,
+                    reverse=True):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        mtime          = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).astimezone()
+        name, branch   = session_meta(p)
+        out.append({
+            "path":    p,
+            "id":      p.stem,
+            "name":    name,
+            "branch":  branch or "HEAD",
+            "mtime":   mtime,
+            "age":     _age(mtime),
+            "size_kb": st.st_size / 1024,
+            "dir":     _short_dir(p.parent.name),
+            "marked":  False,
+        })
+    return out
+
+
+# ── drawing helpers ───────────────────────────────────────────────────────────
+
+def addstr(w, y, x, text, attr=0):
+    try:
+        if attr:
+            w.addstr(y, x, text, attr)
+        else:
+            w.addstr(y, x, text)
+    except curses.error:
+        pass
+
+
+def hline(w, y, x, ch, n, attr=0):
+    try:
+        w.attron(attr) if attr else None
+        w.hline(y, x, ch, n)
+        w.attroff(attr) if attr else None
+    except curses.error:
+        pass
+
+
+# ── TUI ───────────────────────────────────────────────────────────────────────
+
+def init_colors():
+    curses.start_color()
+    curses.use_default_colors()
+    bg = -1  # transparent background
+    curses.init_pair(C_HEADER,    curses.COLOR_BLACK,  curses.COLOR_CYAN)
+    curses.init_pair(C_SEARCHBAR, curses.COLOR_WHITE,  bg)
+    curses.init_pair(C_CURSOR,    curses.COLOR_CYAN,   bg)
+    curses.init_pair(C_MARKED,    curses.COLOR_RED,    bg)
+    curses.init_pair(C_META,      8,                   bg)   # dark grey
+    curses.init_pair(C_FOOTER,    curses.COLOR_BLACK,  curses.COLOR_WHITE)
+    curses.init_pair(C_CONFIRM,   curses.COLOR_WHITE,  curses.COLOR_RED)
+    curses.init_pair(C_SEP,       8,                   bg)
+    curses.init_pair(C_CURSOR_MK, curses.COLOR_RED,    bg)
+
+
+def draw_header(w, pos: int, total: int, marked: int, W: int):
+    left  = "  brain-sessions"
+    right = f"({pos} of {total})" + (f"  ✗ {marked} marked" if marked else "") + "  "
+    pad   = W - len(left) - len(right)
+    line  = left + " " * max(1, pad) + right
+    addstr(w, 0, 0, line[:W], curses.color_pair(C_HEADER) | curses.A_BOLD)
+
+
+def draw_search(w, query: str, W: int):
+    prefix = "  ⌕  "
+    cursor = "█"
+    rest   = W - len(prefix) - 2
+    text   = (query + cursor)[:rest]
+    addstr(w, 1, 0, " " * W, curses.color_pair(C_SEARCHBAR))
+    addstr(w, 1, 0, prefix,  curses.color_pair(C_SEARCHBAR) | curses.A_DIM)
+    addstr(w, 1, len(prefix), text, curses.color_pair(C_SEARCHBAR) | curses.A_BOLD)
+    # thin separator
+    hline(w, 2, 0, curses.ACS_HLINE, W, curses.color_pair(C_SEP))
+
+
+def draw_footer(w, H: int, W: int):
+    shortcuts = [
+        ("↑↓", "navigate"),
+        ("Space", "mark"),
+        ("d", "delete"),
+        ("/", "search"),
+        ("q", "quit"),
+    ]
+    parts = []
+    for key, desc in shortcuts:
+        parts.append(f" {key} {desc} ")
+    line = "·".join(parts)
+    # safe: leave last char empty
+    addstr(w, H - 1, 0, line.ljust(W - 1)[: W - 1], curses.color_pair(C_FOOTER))
+
+
+def draw_row(w, y: int, s: dict, is_cursor: bool, W: int):
+    # left side
+    arrow = "> " if is_cursor else "  "
+    mark  = "✗ " if s["marked"] else "  "
+
+    # right side metadata (fixed layout) — mirrors claude --resume columns
+    age    = s["age"].rjust(10)
+    branch = s["branch"][:12].ljust(12)
+    size   = f"{s['size_kb']:>7.1f}KB"
+    wd     = s["dir"][-20:].ljust(20)
+    meta   = f"  {age}  {branch}  {size}  {wd}  "
+
+    name_w = max(8, W - len(arrow) - len(mark) - len(meta) - 2)
+    name   = s["name"][:name_w].ljust(name_w)
+
+    # colours
+    if is_cursor and s["marked"]:
+        arrow_attr = curses.color_pair(C_CURSOR)    | curses.A_BOLD
+        mark_attr  = curses.color_pair(C_CURSOR_MK) | curses.A_BOLD
+        name_attr  = curses.color_pair(C_CURSOR)    | curses.A_BOLD
+        meta_attr  = curses.color_pair(C_CURSOR)    | curses.A_DIM
+    elif is_cursor:
+        arrow_attr = curses.color_pair(C_CURSOR) | curses.A_BOLD
+        mark_attr  = arrow_attr
+        name_attr  = curses.color_pair(C_CURSOR) | curses.A_BOLD
+        meta_attr  = curses.color_pair(C_CURSOR) | curses.A_DIM
+    elif s["marked"]:
+        arrow_attr = curses.color_pair(C_MARKED) | curses.A_BOLD
+        mark_attr  = arrow_attr
+        name_attr  = curses.color_pair(C_MARKED) | curses.A_BOLD
+        meta_attr  = curses.color_pair(C_MARKED) | curses.A_DIM
+    else:
+        arrow_attr = curses.A_DIM
+        mark_attr  = curses.color_pair(C_MARKED) | curses.A_BOLD
+        name_attr  = curses.A_NORMAL
+        meta_attr  = curses.color_pair(C_META)
+
+    x = 0
+    addstr(w, y, x, arrow, arrow_attr); x += len(arrow)
+    addstr(w, y, x, mark,  mark_attr);  x += len(mark)
+    addstr(w, y, x, name,  name_attr);  x += len(name)
+    addstr(w, y, x, meta,  meta_attr)
+
+
+def draw_scrollbar(w, H: int, total: int, offset: int, visible_rows: int):
+    """Draw a minimal scrollbar on column W-1."""
+    if total <= visible_rows:
+        return
+    bar_h   = max(1, visible_rows * visible_rows // total)
+    bar_top = offset * (visible_rows - bar_h) // max(1, total - visible_rows)
+    for i in range(visible_rows):
+        y = 3 + i
+        ch = curses.ACS_BLOCK if bar_top <= i < bar_top + bar_h else curses.ACS_VLINE
+        try:
+            H2, W2 = w.getmaxyx()
+            w.addch(y, W2 - 1, ch, curses.color_pair(C_SEP))
+        except curses.error:
+            pass
+
+
+def confirm_delete(w, count: int, H: int, W: int) -> bool:
+    msg  = f"  Delete {count} session{'s' if count != 1 else ''}?  "
+    hint = "  y  confirm  ·  any key  cancel  "
+    bw   = max(len(msg), len(hint)) + 4
+    bh   = 5
+    by   = H // 2 - bh // 2
+    bx   = W // 2 - bw // 2
+    attr = curses.color_pair(C_CONFIRM) | curses.A_BOLD
+
+    for row in range(bh):
+        addstr(w, by + row, bx, " " * bw, attr)
+    addstr(w, by + 1, bx + 2, msg,  attr)
+    addstr(w, by + 2, bx + 2, "─" * (bw - 4), attr)
+    addstr(w, by + 3, bx + 2, hint, attr)
+    w.refresh()
+    ch = w.getch()
+    return ch in (ord("y"), ord("Y"))
+
+
+# ── main loop ─────────────────────────────────────────────────────────────────
+
+def run_tui(stdscr, sessions: list):
+    curses.curs_set(0)
+    stdscr.keypad(True)
+    init_colors()
+
+    query  = ""
+    cursor = 0
+    offset = 0
+
+    while True:
+        H, W = stdscr.getmaxyx()
+        # rows: header(1) + searchbar(1) + separator(1) + footer(1) = 4 chrome rows
+        list_rows = max(1, H - 4)
+
+        q       = query.lower()
+        visible = [s for s in sessions if not q or q in s["name"].lower()
+                   or q in s["dir"].lower() or q in s["branch"].lower()]
+
+        if visible:
+            cursor = max(0, min(cursor, len(visible) - 1))
+            if cursor < offset:
+                offset = cursor
+            if cursor >= offset + list_rows:
+                offset = cursor - list_rows + 1
+        else:
+            cursor = offset = 0
+
+        stdscr.erase()
+        marked = sum(1 for s in sessions if s["marked"])
+        draw_header(stdscr, (cursor + 1) if visible else 0, len(visible), marked, W)
+        draw_search(stdscr, query, W)
+        draw_footer(stdscr, H, W)
+
+        for i in range(list_rows):
+            si = offset + i
+            if si >= len(visible):
+                break
+            draw_row(stdscr, 3 + i, visible[si], si == cursor, W - 1)
+
+        if not visible:
+            msg = "no sessions match" if query else "no sessions found"
+            addstr(stdscr, H // 2, max(0, W // 2 - len(msg) // 2), msg,
+                   curses.color_pair(C_META) | curses.A_ITALIC)
+
+        draw_scrollbar(stdscr, H, len(visible), offset, list_rows)
+        stdscr.refresh()
+
+        # ── input ──────────────────────────────────────────────────────────
+        try:
+            ch = stdscr.get_wch()
+        except curses.error:
+            continue
+        code = ord(ch) if isinstance(ch, str) else ch
+
+        # quit / clear search
+        if code == 27:                              # Esc
+            if query:
+                query = ""
+            else:
+                break
+        elif code in (ord("q"), ord("Q")) and not query:
+            break
+
+        # navigation
+        elif code in (curses.KEY_UP,   ord("k")): cursor = max(0, cursor - 1)
+        elif code in (curses.KEY_DOWN, ord("j")): cursor = min(max(0, len(visible) - 1), cursor + 1)
+        elif code == curses.KEY_PPAGE:             cursor = max(0, cursor - list_rows)
+        elif code == curses.KEY_NPAGE:             cursor = min(max(0, len(visible) - 1), cursor + list_rows)
+        elif code == curses.KEY_HOME:              cursor = 0
+        elif code == curses.KEY_END:               cursor = max(0, len(visible) - 1)
+
+        # mark / unmark
+        elif code == ord(" "):
+            if visible:
+                visible[cursor]["marked"] = not visible[cursor]["marked"]
+                cursor = min(cursor + 1, len(visible) - 1)
+
+        # delete
+        elif code in (ord("d"), ord("D"), curses.KEY_DC) and not query:
+            targets = [s for s in sessions if s["marked"]]
+            if not targets and visible:
+                visible[cursor]["marked"] = True
+                targets = [visible[cursor]]
+            if targets and confirm_delete(stdscr, len(targets), H, W):
+                errors = []
+                for s in targets:
+                    try:
+                        s["path"].unlink()
+                        sessions.remove(s)
+                    except OSError as e:
+                        errors.append(str(e))
+                        s["marked"] = False
+                cursor = min(cursor, max(0, len(sessions) - 1))
+                if errors:
+                    addstr(stdscr, H - 2, 2, f"error: {errors[0]}"[:W - 4],
+                           curses.color_pair(C_CONFIRM))
+                    stdscr.refresh()
+                    curses.napms(1800)
+            else:
+                for s in sessions:
+                    s["marked"] = False
+
+        # search typing
+        elif code in (curses.KEY_BACKSPACE, 127, 8):
+            query = query[:-1]
+        elif 32 <= code <= 126:
+            query += chr(code)
+            cursor = 0
+            offset = 0
+
+
+def main():
+    if not SESSIONS_DIR.exists():
+        print(f"No Claude Code sessions found at {SESSIONS_DIR}")
+        sys.exit(0)
+
+    print("Loading sessions…", end="\r", flush=True)
+    sessions = load_sessions()
+    if not sessions:
+        print("No sessions found.        ")
+        sys.exit(0)
+
+    curses.wrapper(run_tui, sessions)
+
+
+if __name__ == "__main__":
+    main()

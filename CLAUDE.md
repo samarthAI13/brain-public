@@ -25,12 +25,15 @@ brain/
 ├── CLAUDE.md                  # this file — orchestration rules (committed, generic)
 ├── README.md                  # setup and usage manual
 ├── brain.config.yaml          # personal identity + integration config (GITIGNORED)
-├── install.sh                 # symlinks commands/ into ~/.claude/commands/brain
+├── bin/
+│   └── aic                    # CLI wrapper — injects branch context before every Claude session
+├── install.sh                 # symlinks commands/ into ~/.claude/commands/brain + aic into ~/.local/bin
 ├── raw/
 │   ├── jira/                  # JIRA ticket snapshots (YYYY-MM-DD-KEY.md)
 │   ├── prs/                   # PR snapshots (YYYY-MM-DD-repo-NNNN.md)
 │   ├── meetings/              # meeting transcripts (YYYY-MM-DD-slug.md)
 │   ├── daily/                 # daily notes (YYYY-MM-DD.md)
+│   ├── patterns/              # universal memory — asks.jsonl behavioral pattern log
 │   ├── docs/                  # pasted/ingested design docs, RFCs
 │   └── inbox/                 # paste anything — process later
 ├── wiki/
@@ -44,7 +47,7 @@ brain/
 │   │       ├── overview.md    # static project description
 │   │       ├── gotchas.md     # project-specific landmines
 │   │       ├── references.md  # external links
-│   │       ├── matcher.yml    # epic/label/path patterns for auto-tagging ingest
+│   │       ├── matcher.yml    # epic/label/path + git.branch_patterns for auto-tagging and aic injection
 │   │       ├── decisions/     # ADR-style decisions scoped to this project
 │   │       ├── runbooks/      # project-specific procedures
 │   │       └── sessions/      # compressed session logs for this project
@@ -75,15 +78,50 @@ brain/
 - **Writes** `raw/` during ingest commands
 - **Rewrites** `wiki/` to reflect current reality
 - **Appends** session logs to `wiki/projects/<slug>/sessions/` at end of each substantive session (only when a project tag exists; untagged sessions are not preserved)
+- **Logs** behavioral patterns to `raw/patterns/asks.jsonl` at `/brain:compress` time — infers preferences from repeated asks without requiring manual correction
 - **Never** edits `raw/` after initial write
 - **Never** deletes files — mark outdated content with a `STALE:` header
 
+### Security rules — enforced before every write to raw/
+
+Before writing any content to `raw/` (daily logs, session blobs, inbox, JIRA snapshots), Claude **must**:
+
+1. **Load security config:** read `~/.config/ai-memory/security.json`. If missing, fall back to `$BRAIN/security.template.json`. Log a warning in the write output: `[WARN] Using template security config — run /brain:setup to generate your personal security.json`.
+
+2. **Apply PII patterns:** run each regex in `pii_patterns` against the content being written. For each match:
+   - `action: redact` → replace matched text with the pattern's `replacement` value
+   - `action: block` → abort the entire write, output the `message` to the user, skip the file
+
+3. **Enforce field rules:** for each field in `field_rules`, truncate to `max_bytes` and apply `apply_pii_patterns` setting.
+
+4. **Apply global instructions:** before writing `terminal_state_blob` or any free-form terminal output, verify it doesn't contain content listed in `blocked_content_types`. If uncertain, invoke semantic redaction if `semantic_redaction.enabled` is true.
+
+5. **Log violations:** append a one-line entry to today's `raw/daily/YYYY-MM-DD.md` for any redaction applied (format from `on_violation.log_entry`). This creates an audit trail without blocking the write.
+
+6. **Internal email exception:** `@abnormalsecurity.com` addresses are team attribution context and may be stored. All other email addresses must be redacted per the `email_address` pattern.
+
+These rules apply to **all commands** that write to `raw/` — not just `compress`. When in doubt, omit rather than risk storing restricted data.
+
+### Universal memory — automatic preference inference
+
+`raw/patterns/asks.jsonl` is an append-only behavioral pattern log. At every `/brain:compress`, Claude scans the session for implicit preferences across four categories: `code_style`, `output_format`, `tool_workflow`, `communication`. Each detected instance is logged as a JSONL entry with a normalized `key`.
+
+When any key accumulates **≥ 4 occurrences** across sessions, Claude auto-proposes it at the next compress run. User-approved entries land in `lessons/preferences.md` with an inline annotation `<!-- inferred: <key>, N sessions, promoted YYYY-MM-DD -->`.
+
+This is **zero-friction** learning: no `/brain:preserve` required, no manual lesson authoring. Patterns emerge from usage. The 4-instance threshold prevents noise from one-off asks.
+
+`raw/patterns/asks.jsonl` is gitignored (personal data), append-only, and never hand-edited.
+
 ### Lessons discipline
-Lessons in `lessons/*.md` are the brain's actual memory. They only get written when:
+Lessons in `lessons/*.md` are the brain's actual memory. They get written when:
 1. You correct Claude on something → `/brain:preserve`
 2. Claude proposes a lesson at `/brain:compress` and you accept it
+3. A behavioral pattern crosses the 4-session threshold → auto-proposed by universal memory (Step 3.5 of compress)
 
-Do not draft lessons from scratch. Do not write "general best practices." Every lesson must trace back to a real incident.
+Do not draft lessons from scratch. Do not write "general best practices." Every lesson must trace back to a real incident or a real observed pattern.
+
+### Ticket lifecycle
+Open a ticket with `/brain:track`. Close it with `/brain:close-ticket KEY-123`. Never delete raw files — archive them. The "Recently closed" section in `_state.md` caps at 5 entries; older closures live in `raw/jira/_archive/`.
 
 ### Session discipline
 Every substantive session ends with `/brain:compress`. This:
@@ -112,6 +150,55 @@ cp -r wiki/projects/_template wiki/projects/<your-project>
 ```
 
 The active project list is read at runtime from `wiki/projects/`. No CLAUDE.md edit needed.
+
+---
+
+## Two-layer architecture
+
+Brain operates as two complementary layers:
+
+```
+brain (this repo)   = historical memory — decisions, lessons, sessions, reviews, JIRA, PRs
+aic / abctx layer   = live context — what you're doing right now, per branch, injected silently
+```
+
+They share one data path: `raw/daily/` is written by `/brain:compress` (Step 8.7) and read by both `/brain:morning` (to refresh `_state.md`) and the `aic` fast path (to serve pre-computed `inject.json` without calling Claude).
+
+### aic — the context wrapper
+
+Use `aic` instead of `claude` for all interactive sessions. It:
+1. Reads `~/.config/ai-memory/<repo>/<branch>.inject.json` if fresh (<4h) — fast path
+2. Falls back to `/brain:inject` on-demand if no pre-computed file exists
+3. Writes the result to `.claude/CLAUDE.local.md` at repo root (auto-read by Claude Code, never committed)
+4. Passes all arguments through to `claude` unchanged
+
+```bash
+aic                        # interactive session — context auto-loaded
+aic "fix the logout bug"   # one-shot — context prepended silently
+aic --no-inject            # bypass injection when you don't want context
+```
+
+### Branch wiring
+
+Each project's `matcher.yml` has a `git.branch_patterns` list. Once a branch is wired:
+- `/brain:resume` auto-loads that project's context at session start
+- `aic` injects the compact state JSON before every prompt
+
+Branches get wired automatically when you run `/brain:track` or `/brain:switch` — one prompt, one click, permanent.
+
+### /brain:inject
+
+New command that outputs a ≤600B JSON blob of current branch task state. Called by `aic`; not intended for manual use. Uses Haiku for speed. Output shape:
+
+```json
+{
+  "project": "<slug>",
+  "branch": "<branch>",
+  "last_updated": "<YYYY-MM-DD>",
+  "task": { "summary": "...", "next_move": "...", "gotchas": ["..."] },
+  "tickets": [{"key": "KEY-1", "title": "..."}]
+}
+```
 
 ---
 

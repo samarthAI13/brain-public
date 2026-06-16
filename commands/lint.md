@@ -37,8 +37,8 @@ For each active project, compare its `_state.md` `Last updated:` date vs. mtime 
 - If raw activity within the last 7 days but state is >7 days stale → flag.
 
 #### 2.3 — Contradictions
-- Each project's `_state.md` "Blockers" section. For each blocker that names a JIRA key or PR number, look up the corresponding `raw/` file. If the blocker is marked unresolved but raw shows the ticket as `Done` / PR as `merged` → flag contradiction.
-- Each project's "In flight now" entries. For each that names a JIRA key or PR number, if no raw activity in >14 days → flag as possibly stale.
+- Each project's `_state.md` "Blockers" section. For each blocker that names a JIRA key or PR number, look up the corresponding `raw/` file. If the blocker is marked unresolved but raw shows the ticket as `Done` / PR as `merged` → flag contradiction. Suggest: `Run /brain:close-ticket KEY to clean this up.`
+- Each project's "In flight now" entries. For each that names a JIRA key or PR number, if no raw activity in >14 days → flag as possibly stale. Suggest: `Run /brain:close-ticket KEY if this is done, or /brain:track KEY to re-engage.`
 
 #### 2.4 — Promotable patterns
 Read `$BRAIN/wiki/decisions/*.md` and `$BRAIN/wiki/projects/*/decisions/*.md`. Cluster by tag, problem shape, and tool/approach mentioned. If 3+ decisions share a pattern and no matching entry exists in `$BRAIN/lessons/patterns.md` → propose a candidate.
@@ -77,6 +77,29 @@ For each file in `$BRAIN/raw/inbox/` with `status: unprocessed` (regardless of `
 - Older than 30 days, no clear destination → propose `raw/inbox/_archive/`
 
 Never auto-move. These are proposals, gated by Step 4 approval.
+
+#### 2.11 — Security audit
+
+Load `~/.config/ai-memory/security.json` (fall back to `$BRAIN/security.template.json` if missing, and flag the missing personal config).
+
+**Config health:**
+- `~/.config/ai-memory/security.json` missing → flag: "Run /brain:setup to generate personal security config."
+- File exists but is invalid JSON → flag: "security.json malformed — PII redaction is disabled."
+- `semantic_redaction.enabled` is false → note: "Semantic redaction disabled — regex-only protection."
+
+**Raw file scan:**
+Scan all files in `$BRAIN/raw/` (recursively, excluding `_archive/`). For each file, run a fast regex pass of the `pii_patterns` from the loaded security config. Collect hits:
+
+```bash
+grep -rn --include="*.md" -E "<pattern>" $BRAIN/raw/ 2>/dev/null
+```
+
+Run patterns sequentially: email_address, jwt_token, api_key, aws_access_key, private_key_block. Skip `aws_secret_key` (too many false positives without context). Cap scan at 500 files — if more exist, note the cap.
+
+For each hit: record `(file, line_number, pattern_name, redacted_preview)` — show only the first 20 chars of the match with the rest replaced by `***`.
+
+**Branch wiring health:**
+For each active project, check `matcher.yml` for a `git.branch_patterns` list. If missing or empty → note: "No branch patterns — aic context injection won't auto-load this project."
 
 ### Step 3: Report
 
@@ -126,6 +149,12 @@ INBOX (<N> unprocessed):
   - <file> → propose: <destination>
   - ...
 
+SECURITY AUDIT:
+  Config: ~/.config/ai-memory/security.json ✓ | ⚠ missing | ⚠ malformed
+  PII hits in raw/: <N> (email: N, api_key: N, jwt: N, aws_key: N, private_key: N)
+  Branch wiring: <N> projects unwired (no git.branch_patterns set)
+  → Run "Review and purge security violations" below to walk through hits
+
 ══════════════════════════════════════════════
 ```
 
@@ -143,6 +172,7 @@ Use AskUserQuestion (multi-select):
   - `Process inbox proposals (one by one)`
   - `Refresh stale _state.md files via /brain:morning`
   - `Run staleness ingest (/brain:ingest-jira and /brain:ingest-prs)`
+  - `Review and purge security violations (walk through PII hits in raw/)`
   - `Skip — report only`
 
 Act only on items the user picks. Never prune, delete, or batch-modify without explicit per-item approval.
@@ -200,6 +230,19 @@ Walk through each unprocessed inbox file. For each, show the proposed destinatio
 
 Apply Edits per the user's pick. Mark the file's frontmatter `status: processed` after a successful move.
 
+### Step 8b: Security purge (if picked)
+
+Walk through each PII hit from check 2.11. For each, show: file path, line number, pattern name, and a redacted preview. Ask via AskUserQuestion (single-select):
+
+- Question: `How to handle this hit?`
+- Options:
+  - `Redact in place — replace with [LABEL]`
+  - `Delete the line`
+  - `Leave as-is (false positive)`
+  - `Skip — handle manually`
+
+Apply `Edit` for redact/delete actions. Never delete the file, only the matching content. After processing all hits, report: `<N> redacted, <N> deleted, <N> skipped`.
+
 ### Step 9: Final summary
 
 ```
@@ -212,11 +255,13 @@ Actions taken:
   - <N> patterns promoted to lessons/patterns.md
   - <N> orphans backlinked / archived
   - <N> inbox items processed
+  - <N> security violations resolved (<N> redacted, <N> lines deleted)
   - <action> ran: /brain:morning / /brain:ingest-*
 
 Still open (next time or later this week):
   - <N> stragglers remaining (run /brain:lint again or /brain:morning surfaces 5/day)
   - <N> review-thin candidates — log via /brain:log-review
+  - <N> security hits left unresolved — re-run /brain:lint to address
 ```
 
 ## Notes
@@ -225,5 +270,6 @@ Still open (next time or later this week):
 - **Pattern promotion is the highest-leverage output.** This is how the brain evolves from "decision log" into "library of reusable moves."
 - **Triage sweep is the catch-all** for items that bypassed `/brain:track` and weren't surfaced (or were skipped) in `/brain:morning`. Run weekly.
 - **JIRA back-fill is opt-in per item.** Lint will never silently update JIRA — always ask.
+- **Security audit (2.11) is defense-in-depth.** The `/brain:compress` redaction pass is the primary layer; lint's scan catches anything that slipped through (e.g. manually written raw files, old pre-redaction content). It's intentionally conservative — `aws_secret_key` is skipped at scan time due to false-positive risk; handle those manually.
 - **Frequency:** weekly is right. Daily = noise. Monthly = drift.
 - **Project list is dynamic.** Read it from `wiki/projects/` at the start of every run. Never hardcode slugs.

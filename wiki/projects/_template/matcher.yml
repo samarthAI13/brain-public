@@ -1,0 +1,21 @@
+# matcher.yml — project auto-tagging config
+# Controls how /brain:ingest-*, /brain:track, and abctx daemon map
+# incoming tickets, PRs, and git branches to this project.
+# All fields are optional — omit what you don't need.
+
+jira:
+  epics: []                # parent epic keys, e.g. [PROJ-189]
+  summary_patterns: []     # regex matched against ticket summary, e.g. ["(?i)\\bauth\\b"]
+  labels: []               # JIRA label substrings, e.g. [auth-rewrite]
+
+github:
+  repos: []                # e.g. ["abnormal-security/source"]
+  paths: []                # path prefixes, e.g. ["services/auth/**"]
+  labels: []               # PR labels, e.g. ["area/auth"]
+  title_patterns: []       # regex on PR title, e.g. ["^auth:"]
+
+git:
+  branch_patterns: []      # regex matched against local branch name (used by abctx daemon
+                           # to auto-switch project context on git checkout)
+                           # e.g. ["^samarthc/pr/redis.*", "^samarthc/pr/auth.*"]
+                           # Tip: use your branch naming convention — <user>/pr/<change-name>

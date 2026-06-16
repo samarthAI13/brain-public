@@ -1,7 +1,7 @@
 ---
 description: Switch into a specific project — load state, gotchas, recent decisions, relevant lessons
 model: opus
-allowed-tools: Read, Bash, Glob, Grep
+allowed-tools: Read, Edit, Bash, Glob, Grep, AskUserQuestion
 ---
 
 # /brain:switch — Load project context
@@ -76,6 +76,37 @@ NEXT MOVES (from _state.md):
 1. ...
 2. ...
 
+BRANCH: <branch-name> → wired  |  not wired (see below)
+
 READY. What are we doing on <project>?
 ```
+
+### Step 5: Wire current branch to this project (if not already)
+
+Detect current branch:
+```bash
+BRANCH=$(git -C "$(pwd)" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+```
+
+Skip silently if: branch is empty, `HEAD`, `main`, or `master`.
+
+Read `$BRAIN/wiki/projects/<name>/matcher.yml`. Check if any pattern in `git.branch_patterns` already matches the current branch. If yes, set `BRANCH` line in briefing to `wired` and stop — nothing to do.
+
+If no pattern matches, set `BRANCH` line to `not wired` and ask via AskUserQuestion (single-select):
+
+- Question: `Wire branch "${BRANCH}" to <project> for auto-context in future sessions?`
+- Options:
+  - `Yes — add pattern` (recommended)
+  - `No — skip`
+
+On Yes:
+- Derive pattern: take branch name, make suffix a wildcard at the last token boundary.
+  - `samarthc/pr/redis-sessions` → `^samarthc/pr/redis.*`
+  - `feat/add-logging` → `^feat/add-logging`  (no further wildcard — short enough to be specific)
+  - Rule: if branch has 3+ `/`-separated segments, wildcard the last segment. Otherwise use full name as literal prefix.
+- Append to `git.branch_patterns` in `matcher.yml` via Edit. If the `git:` block is absent, add it after the `github:` block (or at end of file).
+- Update `BRANCH` line in output to `wired`.
+- Confirm: `Branch pattern added — aic and /brain:resume will auto-load <project> on this branch.`
+
+On No: leave matcher.yml unchanged.
 
